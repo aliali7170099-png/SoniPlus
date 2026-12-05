@@ -1,8 +1,15 @@
-
 name: Soni Plus Android Build
 
 on:
   workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Output format'
+        required: true
+        default: debug_apk
+        type: choice
+        options:
+          - debug_apk
 
 permissions:
   contents: read
