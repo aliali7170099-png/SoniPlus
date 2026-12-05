@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build_type:
-        description: 'Output format'
+        description: "Output format"
         required: true
         default: debug_apk
         type: choice
@@ -18,124 +18,79 @@ jobs:
   build:
     name: Build Soni Plus APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Setup Gradle
+      - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
 
-      - name: Prepare Android SDK 35
-        shell: bash
-        run: |
-          set -euo pipefail
-          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
-
-          yes | "$SDKMANAGER" --licenses || true
-
-          "$SDKMANAGER" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-      - name: Extract Soni Plus ZIP
+      - name: Locate and extract Soni Plus project
         shell: bash
         run: |
           set -euo pipefail
 
-          python3 - <<'PY'
-          import pathlib, zipfile, stat, os
+          if [[ -f "$GITHUB_WORKSPACE/settings.gradle" && -d "$GITHUB_WORKSPACE/app" ]]; then
+            PROJECT_DIR="$GITHUB_WORKSPACE"
+          else
+            ZIP_FILE="$(find "$GITHUB_WORKSPACE" -maxdepth 3 -type f \
+              -iname 'SoniPlus_Phase1_Java_Android*.zip' -print -quit)"
 
-          files = sorted(pathlib.Path(".").glob(
-              "SoniPlus_Phase1_Java_Android*.zip"
-          ))
+            if [[ -z "$ZIP_FILE" ]]; then
+              echo "::error::Soni Plus ZIP was not found in the repository."
+              echo "Expected a file named SoniPlus_Phase1_Java_Android*.zip"
+              exit 1
+            fi
 
-          if not files:
-              raise SystemExit("ERROR: Soni Plus ZIP not found")
+            EXTRACT_DIR="$RUNNER_TEMP/soniplus-extracted"
+            mkdir -p "$EXTRACT_DIR"
+            unzip -q "$ZIP_FILE" -d "$EXTRACT_DIR"
 
-          source = files[0]
-          destination = pathlib.Path("workspace")
-          destination.mkdir(exist_ok=True)
+            SETTINGS_FILE="$(find "$EXTRACT_DIR" -type f -name settings.gradle -print -quit)"
+            if [[ -z "$SETTINGS_FILE" ]]; then
+              echo "::error::settings.gradle was not found after extracting the ZIP."
+              exit 1
+            fi
 
-          with zipfile.ZipFile(source) as archive:
-              entries = archive.infolist()
+            PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          fi
 
-              if len(entries) > 5000:
-                  raise SystemExit("Too many ZIP entries")
-
-              if sum(x.file_size for x in entries) > 700*1024*1024:
-                  raise SystemExit("ZIP exceeds size limit")
-
-              for item in entries:
-                  p = pathlib.PurePosixPath(item.filename)
-                  if (p.is_absolute() or ".." in p.parts
-                      or "\\" in item.filename
-                      or stat.S_ISLNK(item.external_attr >> 16)):
-                      raise SystemExit("Unsafe ZIP entry")
-
-              archive.extractall(destination)
-
-          projects = [
-              p.parent for p in destination.rglob("settings.gradle")
-          ] + [
-              p.parent for p in destination.rglob("settings.gradle.kts")
-          ]
-
-          if not projects:
-              raise SystemExit("Android Gradle project not found")
-
-          root = min(projects, key=lambda p: len(p.parts))
-
-          if not (root / "gradlew").is_file():
-              raise SystemExit("Gradle wrapper (gradlew) is missing")
-
-          with open(os.environ["GITHUB_ENV"], "a") as env:
-              env.write(f"PROJECT_ROOT={root.resolve()}\n")
-
-          print("Project root:", root)
-          PY
-
-      - name: Build Debug APK
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cd "$PROJECT_ROOT"
-          chmod +x gradlew
-
-          ./gradlew assembleDebug \
-            --no-daemon \
-            --stacktrace
-
-      - name: Collect APK
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          mkdir -p "$GITHUB_WORKSPACE/soni-outputs"
-
-          find "$PROJECT_ROOT" \
-            -path '*/build/outputs/apk/debug/*.apk' \
-            -type f \
-            -exec cp '{}' "$GITHUB_WORKSPACE/soni-outputs/" \;
-
-          if [ -z "$(find soni-outputs -name '*.apk' -print -quit)" ]; then
-            echo "APK output not found"
+          if [[ ! -f "$PROJECT_DIR/app/build.gradle" ]]; then
+            echo "::error::app/build.gradle is missing from: $PROJECT_DIR"
             exit 1
           fi
 
-      - name: Upload APK Artifact
+          echo "Soni Plus project directory: $PROJECT_DIR"
+          echo "SONIPLUS_PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Build Debug APK and run unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ inputs.build_type }}" != "debug_apk" ]]; then
+            echo "::error::Unsupported build type: ${{ inputs.build_type }}"
+            exit 1
+          fi
+
+          gradle -p "$SONIPLUS_PROJECT_DIR" \
+            --no-daemon \
+            --stacktrace \
+            clean testDebugUnitTest assembleDebug
+
+      - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: SoniPlus-Debug-APK
-          path: soni-outputs/*.apk
+          path: ${{ env.SONIPLUS_PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
