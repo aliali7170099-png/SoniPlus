@@ -1,22 +1,31 @@
-name: Soni Plus Android Build
+name: Soni Plus Phase 2 - Interaction Fix Build
 
 on:
   workflow_dispatch:
     inputs:
       build_type:
-        description: 'Output format'
+        description: 'Build output'
         required: true
         default: debug_apk
         type: choice
         options:
           - debug_apk
+  push:
+    branches: [main, master]
+    paths:
+      - 'SoniPlus_Phase2_InteractionFix.zip'
+      - '.github/workflows/soni-plus-phase2-interactionfix.yml'
 
 permissions:
   contents: read
 
+env:
+  ZIP_FILE: SoniPlus_Phase2_InteractionFix.zip
+  GRADLE_VERSION: '8.9'
+
 jobs:
   build:
-    name: Build Soni Plus APK
+    name: Build Soni Plus Phase 2 APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -24,127 +33,118 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Setup Gradle 8.9
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Prepare Android SDK 35
-        shell: bash
-        run: |
-          set -euo pipefail
-          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
-          if [ -z "$SDK" ]; then
-            echo "Android SDK environment variable is missing" >&2
-            exit 1
-          fi
-          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            echo "sdkmanager not found at: $SDKMANAGER" >&2
-            exit 1
-          fi
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Locate and extract Soni Plus project
+      - name: Locate and extract Phase 2 project
+        id: extract
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import os
-          import pathlib
-          import stat
-          import zipfile
+          import os, pathlib, stat, zipfile
 
-          candidates = sorted(pathlib.Path('.').glob(
-              'SoniPlus_Phase2_Projects_FileManager*.zip'
-          ))
-          if len(candidates) != 1:
-              names = [str(p) for p in candidates]
-              raise SystemExit(
-                  'Expected exactly one Phase 2 ZIP named '
-                  'SoniPlus_Phase2_Projects_FileManager*.zip; found: '
-                  + repr(names)
-              )
+          source = pathlib.Path(os.environ['ZIP_FILE'])
+          if not source.is_file():
+              candidates = sorted(pathlib.Path('.').glob('SoniPlus_Phase2_InteractionFix*.zip'))
+              if len(candidates) == 1:
+                  source = candidates[0]
+              elif not candidates:
+                  raise SystemExit(f'ERROR: {os.environ["ZIP_FILE"]} was not found in repository root')
+              else:
+                  raise SystemExit('ERROR: Multiple Phase 2 ZIP files found; keep only the intended ZIP or set ZIP_FILE')
 
-          source = candidates[0]
           destination = pathlib.Path('workspace').resolve()
           destination.mkdir(parents=True, exist_ok=True)
 
           with zipfile.ZipFile(source) as archive:
               entries = archive.infolist()
               if len(entries) > 5000:
-                  raise SystemExit('Too many ZIP entries')
-              if sum(item.file_size for item in entries) > 700 * 1024 * 1024:
-                  raise SystemExit('ZIP exceeds size limit')
-
-              for item in entries:
-                  name = item.filename
-                  path = pathlib.PurePosixPath(name)
-                  mode = item.external_attr >> 16
-                  if (path.is_absolute() or '..' in path.parts or
-                      '\\' in name or stat.S_ISLNK(mode)):
-                      raise SystemExit(f'Unsafe ZIP entry: {name}')
-
+                  raise SystemExit('ERROR: ZIP contains too many entries')
+              if sum(entry.file_size for entry in entries) > 700 * 1024 * 1024:
+                  raise SystemExit('ERROR: ZIP uncompressed size exceeds 700 MB')
+              for entry in entries:
+                  path = pathlib.PurePosixPath(entry.filename)
+                  mode = entry.external_attr >> 16
+                  if path.is_absolute() or '..' in path.parts or '\\' in entry.filename or stat.S_ISLNK(mode):
+                      raise SystemExit(f'ERROR: Unsafe ZIP entry: {entry.filename}')
               archive.extractall(destination)
 
-          # The Phase 2 archive is expected to have settings.gradle at its root.
-          settings = list(destination.glob('settings.gradle'))
-          if not settings:
-              # Also accept a single enclosing directory, without selecting an
-              # unrelated nested Android project.
-              settings = list(destination.glob('*/settings.gradle'))
-          if len(settings) != 1:
-              found = [str(p) for p in destination.rglob('settings.gradle')]
-              raise SystemExit(
-                  'Expected one settings.gradle for Soni Plus; found: '
-                  + repr(found)
-              )
+          roots = []
+          for settings in list(destination.rglob('settings.gradle')) + list(destination.rglob('settings.gradle.kts')):
+              roots.append(settings.parent)
+          roots = sorted(set(roots), key=lambda path: (len(path.parts), str(path)))
+          if not roots:
+              raise SystemExit('ERROR: No settings.gradle or settings.gradle.kts found after extraction')
+          project = roots[0]
+          if not (project / 'app' / 'build.gradle').is_file() and not (project / 'app' / 'build.gradle.kts').is_file():
+              raise SystemExit(f'ERROR: Android app module not found under {project}')
+          if not (project / 'gradlew').is_file():
+              print('INFO: No Gradle wrapper found; workflow will use installed Gradle 8.9')
 
-          root = settings[0].parent.resolve()
-          required = [root / 'build.gradle', root / 'app' / 'build.gradle',
-                      root / 'app' / 'src' / 'main' / 'AndroidManifest.xml']
-          missing = [str(p.relative_to(root)) for p in required if not p.is_file()]
-          if missing:
-              raise SystemExit('Project files missing: ' + ', '.join(missing))
-
-          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
-              env.write(f'PROJECT_ROOT={root}\n')
-          print(f'Using ZIP: {source}')
-          print(f'Project root: {root}')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'project_root={project}\n')
+          print(f'Project root: {project}')
+          print(f'ZIP source: {source}')
           PY
 
-      - name: Build Debug APK and run unit tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_ROOT"
-          gradle --version
-          gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
 
-      - name: Collect APK
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Install Android SDK components
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$GITHUB_WORKSPACE/soni-outputs"
-          find "$PROJECT_ROOT/app/build/outputs/apk/debug" \
-            -maxdepth 1 -type f -name '*.apk' \
-            -exec cp '{}' "$GITHUB_WORKSPACE/soni-outputs/" \;
-          if ! find "$GITHUB_WORKSPACE/soni-outputs" -maxdepth 1 -name '*.apk' -print -quit | grep -q .; then
-            echo 'APK output not found' >&2
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK" ]; then
+            echo 'ERROR: Android SDK environment variable is missing on runner'
             exit 1
           fi
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found at $SDKMANAGER"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" 'platforms;android-35' 'build-tools;35.0.0'
 
-      - name: Upload Debug APK Artifact
+      - name: Run unit tests
+        working-directory: ${{ github.workspace }}/workspace/${{ steps.extract.outputs.project_root }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --version
+          gradle --no-daemon --stacktrace testDebugUnitTest
+
+      - name: Build Debug APK
+        working-directory: ${{ github.workspace }}/workspace/${{ steps.extract.outputs.project_root }}
+        shell: bash
+        run: gradle --no-daemon --stacktrace assembleDebug
+
+      - name: Collect APK and build information
+        shell: bash
+        env:
+          PROJECT_ROOT: ${{ steps.extract.outputs.project_root }}
+        run: |
+          set -euo pipefail
+          mkdir -p soni-outputs
+          find "workspace/$PROJECT_ROOT" -type f -path '*/build/outputs/apk/debug/*.apk' -exec cp '{}' soni-outputs/ \;
+          if ! find soni-outputs -maxdepth 1 -name '*.apk' -print -quit | grep -q .; then
+            echo 'ERROR: Debug APK was not produced'
+            exit 1
+          fi
+          printf 'Source ZIP: %s\nBuild type: debug_apk\n' "$ZIP_FILE" > soni-outputs/BUILD_INFO.txt
+          ls -lh soni-outputs
+
+      - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SoniPlus-Debug-APK
-          path: soni-outputs/*.apk
+          name: SoniPlus-Phase2-InteractionFix-Debug-APK
+          path: soni-outputs/*
           if-no-files-found: error
           retention-days: 14
