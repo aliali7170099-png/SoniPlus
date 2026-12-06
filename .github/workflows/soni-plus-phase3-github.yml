@@ -1,4 +1,4 @@
-name: Soni Plus Phase 3 - GitHub Connect Build
+name: Soni Plus Phase 3 - GitHub PAT Build
 
 on:
   workflow_dispatch:
@@ -13,41 +13,36 @@ on:
   push:
     branches: [main, master]
     paths:
-      - 'SoniPlus_Phase3_GitHub_Connect.zip'
-      - '.github/workflows/soni-plus-phase3-github.yml'
+      - 'SoniPlus_Phase3_GitHub_PAT.zip'
+      - '.github/workflows/soni-plus-phase3-pat-build.yml'
 
 permissions:
   contents: read
 
 env:
-  ZIP_FILE: SoniPlus_Phase3_GitHub_Connect.zip
-  GRADLE_VERSION: '8.9'
+  ZIP_FILE: SoniPlus_Phase3_GitHub_PAT.zip
 
 jobs:
   build:
-    name: Build Soni Plus Phase 3 APK
+    name: Build Soni Plus Phase 3 PAT APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Locate and extract Phase 3 project
+      - name: Locate and extract project
         id: extract
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import os, pathlib, stat, zipfile
+          import os, pathlib, stat, zipfile, shutil
           source = pathlib.Path(os.environ['ZIP_FILE'])
           if not source.is_file():
-              candidates = sorted(pathlib.Path('.').glob('SoniPlus_Phase3_GitHub_Connect*.zip'))
-              if len(candidates) != 1:
-                  raise SystemExit('ERROR: Expected exactly one Phase 3 ZIP in repository root')
-              source = candidates[0]
+              raise SystemExit(f'ERROR: ZIP not found at repository root: {source}')
           destination = pathlib.Path('workspace')
-          if destination.exists():
-              import shutil; shutil.rmtree(destination)
+          if destination.exists(): shutil.rmtree(destination)
           destination.mkdir(parents=True)
           with zipfile.ZipFile(source) as archive:
               entries = archive.infolist()
@@ -63,7 +58,7 @@ jobs:
           if not roots: raise SystemExit('ERROR: Gradle settings file not found')
           project = roots[0]
           if not (project/'app'/'build.gradle').is_file(): raise SystemExit('ERROR: app/build.gradle not found')
-          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('project_root='+project.as_posix()+'\n')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f: f.write('project_root='+project.as_posix()+'\n')
           print('Project root:', project)
           PY
 
@@ -78,7 +73,7 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Install Android SDK components
+      - name: Install Android SDK 35
         shell: bash
         run: |
           set -euo pipefail
@@ -96,7 +91,6 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/$PROJECT_ROOT"
-          gradle --version
           gradle --no-daemon --stacktrace testDebugUnitTest
 
       - name: Build Debug APK
@@ -114,15 +108,15 @@ jobs:
           PROJECT_ROOT: ${{ steps.extract.outputs.project_root }}
         run: |
           set -euo pipefail
-          mkdir -p soni-outputs
-          find "$GITHUB_WORKSPACE/$PROJECT_ROOT" -type f -path '*/build/outputs/apk/debug/*.apk' -exec cp '{}' soni-outputs/ \;
-          test -n "$(find soni-outputs -maxdepth 1 -name '*.apk' -print -quit)"
-          printf 'Source ZIP: %s\nBuild: debug_apk\n' "$ZIP_FILE" > soni-outputs/BUILD_INFO.txt
+          mkdir -p "$GITHUB_WORKSPACE/soni-outputs"
+          find "$GITHUB_WORKSPACE/$PROJECT_ROOT" -type f -path '*/build/outputs/apk/debug/*.apk' -exec cp '{}' "$GITHUB_WORKSPACE/soni-outputs/" \;
+          test -n "$(find "$GITHUB_WORKSPACE/soni-outputs" -maxdepth 1 -name '*.apk' -print -quit)"
+          printf 'Source ZIP: %s\nAuthentication: Fine-grained PAT\nBuild: debug_apk\n' "$ZIP_FILE" > "$GITHUB_WORKSPACE/soni-outputs/BUILD_INFO.txt"
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: SoniPlus-Phase3-GitHub-Connect-Debug-APK
+          name: SoniPlus-Phase3-PAT-Debug-APK
           path: soni-outputs/*
           if-no-files-found: error
           retention-days: 14
