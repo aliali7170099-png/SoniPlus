@@ -1,0 +1,71 @@
+name: Soni Plus Phases 4-6 Build
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: Build output
+        required: true
+        default: debug_apk
+        type: choice
+        options: [debug_apk]
+  push:
+    branches: [main, master]
+    paths: ['SoniPlus_Phase4_6_Import_Sync_Actions.zip', '.github/workflows/soni-plus-phase4-6-build.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Extract project
+        id: extract
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib,zipfile,stat
+          z=pathlib.Path('SoniPlus_Phase4_6_Import_Sync_Actions.zip')
+          if not z.is_file(): raise SystemExit('ZIP not found at repository root')
+          out=pathlib.Path('workspace'); out.mkdir(exist_ok=True)
+          with zipfile.ZipFile(z) as a:
+            es=a.infolist()
+            if len(es)>10000 or sum(x.file_size for x in es)>700*1024*1024: raise SystemExit('ZIP size/entry limit exceeded')
+            for x in es:
+              p=pathlib.PurePosixPath(x.filename); mode=x.external_attr>>16
+              if p.is_absolute() or '..' in p.parts or '\\' in x.filename or stat.S_ISLNK(mode): raise SystemExit('Unsafe ZIP entry: '+x.filename)
+            a.extractall(out)
+          roots=sorted({p.parent for p in out.rglob('settings.gradle')},key=lambda p:(len(p.parts),str(p)))
+          if not roots: raise SystemExit('settings.gradle not found')
+          root=roots[0]
+          if not (root/'app/build.gradle').is_file(): raise SystemExit('app/build.gradle not found')
+          with open(__import__('os').environ['GITHUB_OUTPUT'],'a') as f: f.write('root='+root.as_posix()+'\n')
+          PY
+      - uses: android-actions/setup-android@v3
+      - name: Install SDK 35
+        run: yes | sdkmanager --licenses >/dev/null || true
+      - name: Install platform and build tools
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Unit tests
+        env: {PROJECT_ROOT: '${{ steps.extract.outputs.root }}'}
+        run: cd "$GITHUB_WORKSPACE/$PROJECT_ROOT" && gradle --no-daemon --stacktrace testDebugUnitTest
+      - name: Build APK
+        env: {PROJECT_ROOT: '${{ steps.extract.outputs.root }}'}
+        run: cd "$GITHUB_WORKSPACE/$PROJECT_ROOT" && gradle --no-daemon --stacktrace assembleDebug
+      - name: Collect APK
+        env: {PROJECT_ROOT: '${{ steps.extract.outputs.root }}'}
+        run: mkdir -p outputs && find "$GITHUB_WORKSPACE/$PROJECT_ROOT" -path '*/build/outputs/apk/debug/*.apk' -type f -exec cp '{}' outputs/ \; && test -n "$(find outputs -name '*.apk' -print -quit)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SoniPlus-Phase4-6-Debug-APK
+          path: outputs/*.apk
+          if-no-files-found: error
+          retention-days: 14
