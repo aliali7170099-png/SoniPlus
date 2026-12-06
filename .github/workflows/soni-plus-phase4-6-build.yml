@@ -49,11 +49,33 @@ jobs:
           if not (root/'app/build.gradle').is_file(): raise SystemExit('app/build.gradle not found')
           with open(__import__('os').environ['GITHUB_OUTPUT'],'a') as f: f.write('root='+root.as_posix()+'\n')
           PY
-      - uses: android-actions/setup-android@v3
-      - name: Install SDK 35
-        run: yes | sdkmanager --licenses >/dev/null || true
-      - name: Install platform and build tools
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Configure Android SDK and accept licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager was not found under $SDK_ROOT/cmdline-tools"
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list
+      - name: Install Android SDK 35 and build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            'platform-tools' \
+            'platforms;android-35' \
+            'build-tools;35.0.0'
       - name: Unit tests
         env: {PROJECT_ROOT: '${{ steps.extract.outputs.root }}'}
         run: cd "$GITHUB_WORKSPACE/$PROJECT_ROOT" && gradle --no-daemon --stacktrace testDebugUnitTest
