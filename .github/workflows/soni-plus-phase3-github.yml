@@ -1,0 +1,128 @@
+name: Soni Plus Phase 3 - GitHub Connect Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Build output'
+        required: true
+        default: debug_apk
+        type: choice
+        options:
+          - debug_apk
+  push:
+    branches: [main, master]
+    paths:
+      - 'SoniPlus_Phase3_GitHub_Connect.zip'
+      - '.github/workflows/soni-plus-phase3-github.yml'
+
+permissions:
+  contents: read
+
+env:
+  ZIP_FILE: SoniPlus_Phase3_GitHub_Connect.zip
+  GRADLE_VERSION: '8.9'
+
+jobs:
+  build:
+    name: Build Soni Plus Phase 3 APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate and extract Phase 3 project
+        id: extract
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, stat, zipfile
+          source = pathlib.Path(os.environ['ZIP_FILE'])
+          if not source.is_file():
+              candidates = sorted(pathlib.Path('.').glob('SoniPlus_Phase3_GitHub_Connect*.zip'))
+              if len(candidates) != 1:
+                  raise SystemExit('ERROR: Expected exactly one Phase 3 ZIP in repository root')
+              source = candidates[0]
+          destination = pathlib.Path('workspace')
+          if destination.exists():
+              import shutil; shutil.rmtree(destination)
+          destination.mkdir(parents=True)
+          with zipfile.ZipFile(source) as archive:
+              entries = archive.infolist()
+              if len(entries) > 5000 or sum(x.file_size for x in entries) > 700*1024*1024:
+                  raise SystemExit('ERROR: ZIP exceeds safety limits')
+              for entry in entries:
+                  p = pathlib.PurePosixPath(entry.filename)
+                  mode = entry.external_attr >> 16
+                  if p.is_absolute() or '..' in p.parts or '\\' in entry.filename or stat.S_ISLNK(mode):
+                      raise SystemExit('ERROR: Unsafe ZIP entry: ' + entry.filename)
+              archive.extractall(destination)
+          roots = sorted({p.parent for p in destination.rglob('settings.gradle')} | {p.parent for p in destination.rglob('settings.gradle.kts')}, key=lambda p:(len(p.parts),str(p)))
+          if not roots: raise SystemExit('ERROR: Gradle settings file not found')
+          project = roots[0]
+          if not (project/'app'/'build.gradle').is_file(): raise SystemExit('ERROR: app/build.gradle not found')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('project_root='+project.as_posix()+'\n')
+          print('Project root:', project)
+          PY
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Install Android SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$SDK"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" 'platforms;android-35' 'build-tools;35.0.0'
+
+      - name: Run unit tests
+        shell: bash
+        env:
+          PROJECT_ROOT: ${{ steps.extract.outputs.project_root }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/$PROJECT_ROOT"
+          gradle --version
+          gradle --no-daemon --stacktrace testDebugUnitTest
+
+      - name: Build Debug APK
+        shell: bash
+        env:
+          PROJECT_ROOT: ${{ steps.extract.outputs.project_root }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/$PROJECT_ROOT"
+          gradle --no-daemon --stacktrace assembleDebug
+
+      - name: Collect APK
+        shell: bash
+        env:
+          PROJECT_ROOT: ${{ steps.extract.outputs.project_root }}
+        run: |
+          set -euo pipefail
+          mkdir -p soni-outputs
+          find "$GITHUB_WORKSPACE/$PROJECT_ROOT" -type f -path '*/build/outputs/apk/debug/*.apk' -exec cp '{}' soni-outputs/ \;
+          test -n "$(find soni-outputs -maxdepth 1 -name '*.apk' -print -quit)"
+          printf 'Source ZIP: %s\nBuild: debug_apk\n' "$ZIP_FILE" > soni-outputs/BUILD_INFO.txt
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SoniPlus-Phase3-GitHub-Connect-Debug-APK
+          path: soni-outputs/*
+          if-no-files-found: error
+          retention-days: 14
