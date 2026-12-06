@@ -10,7 +10,7 @@ on:
         options: [debug_apk]
   push:
     branches: [main, master]
-    paths: ['SoniPlus_Phase4_6_Import_Sync_Actions.zip', '.github/workflows/soni-plus-phase4-6-build.yml']
+    paths: ['SoniPlus_Phase4_6_CompileFix.zip', '.github/workflows/soni-plus-phase4-6-build.yml']
 permissions:
   contents: read
 jobs:
@@ -33,7 +33,7 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import pathlib,zipfile,stat
-          z=pathlib.Path('SoniPlus_Phase4_6_Import_Sync_Actions.zip')
+          z=pathlib.Path('SoniPlus_Phase4_6_CompileFix.zip')
           if not z.is_file(): raise SystemExit('ZIP not found at repository root')
           out=pathlib.Path('workspace'); out.mkdir(exist_ok=True)
           with zipfile.ZipFile(z) as a:
