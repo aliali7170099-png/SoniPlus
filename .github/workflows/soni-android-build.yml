@@ -51,7 +51,7 @@ jobs:
               else:
                   raise SystemExit('ERROR: Multiple Phase 2 ZIP files found; keep only the intended ZIP or set ZIP_FILE')
 
-          destination = pathlib.Path('workspace').resolve()
+          destination = pathlib.Path('workspace')
           destination.mkdir(parents=True, exist_ok=True)
 
           with zipfile.ZipFile(source) as archive:
@@ -80,7 +80,7 @@ jobs:
               print('INFO: No Gradle wrapper found; workflow will use installed Gradle 8.9')
 
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write(f'project_root={project}\n')
+              output.write(f'project_root={project.as_posix()}\n')
           print(f'Project root: {project}')
           print(f'ZIP source: {source}')
           PY
@@ -114,7 +114,7 @@ jobs:
           "$SDKMANAGER" 'platforms;android-35' 'build-tools;35.0.0'
 
       - name: Run unit tests
-        working-directory: ${{ github.workspace }}/workspace/${{ steps.extract.outputs.project_root }}
+        working-directory: ${{ github.workspace }}/${{ steps.extract.outputs.project_root }}
         shell: bash
         run: |
           set -euo pipefail
@@ -122,7 +122,7 @@ jobs:
           gradle --no-daemon --stacktrace testDebugUnitTest
 
       - name: Build Debug APK
-        working-directory: ${{ github.workspace }}/workspace/${{ steps.extract.outputs.project_root }}
+        working-directory: ${{ github.workspace }}/${{ steps.extract.outputs.project_root }}
         shell: bash
         run: gradle --no-daemon --stacktrace assembleDebug
 
@@ -133,7 +133,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p soni-outputs
-          find "workspace/$PROJECT_ROOT" -type f -path '*/build/outputs/apk/debug/*.apk' -exec cp '{}' soni-outputs/ \;
+          find "$PROJECT_ROOT" -type f -path '*/build/outputs/apk/debug/*.apk' -exec cp '{}' soni-outputs/ \;
           if ! find soni-outputs -maxdepth 1 -name '*.apk' -print -quit | grep -q .; then
             echo 'ERROR: Debug APK was not produced'
             exit 1
